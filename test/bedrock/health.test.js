@@ -58,5 +58,23 @@ for (const version of bedrockTestedVersions) {
       const respawnPkts = sent.filter(p => p.name === 'respawn' || p.name === 'player_action')
       assert.ok(respawnPkts.length >= 1, 'should send a respawn ready / action')
     })
+
+    it('says it is ready again when the server starts the handshake after reporting the death', function () {
+      const { bot, sent } = makeBot()
+      bot._client.emit('set_health', { health: 0 })
+      bot.respawn()
+      const readies = () => sent.filter(p => p.name === 'respawn' && p.params.state === 2).length
+      const before = readies()
+      bot._client.emit('respawn', { state: 0, position: { x: 1, y: 64, z: 2 }, runtime_entity_id: 0n })
+      assert.strictEqual(readies(), before + 1, 'answers the search for a spawn point with ready')
+      assert.deepStrictEqual(sent.at(-1).params.position, { x: 1, y: 64, z: 2 })
+    })
+
+    it('leaves a search for a spawn point alone while alive', function () {
+      const { bot, sent } = makeBot()
+      bot._client.emit('set_health', { health: 20 })
+      bot._client.emit('respawn', { state: 0, position: { x: 1, y: 64, z: 2 }, runtime_entity_id: 0n })
+      assert.strictEqual(sent.filter(p => p.name === 'respawn').length, 0)
+    })
   })
 }
