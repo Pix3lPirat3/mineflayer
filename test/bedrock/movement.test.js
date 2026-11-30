@@ -24,18 +24,6 @@ function makeWalkingBot (version) {
   return bot
 }
 
-// How many physics steps the next send makes. A send makes all of its steps at once, so they are counted until the
-// event loop moves on.
-function stepsOfNextSend (bot) {
-  return new Promise(resolve => {
-    let steps = 0
-    const onTick = () => {
-      if (steps++ === 0) setImmediate(() => { bot.removeListener('physicsTick', onTick); resolve(steps) })
-    }
-    bot.on('physicsTick', onTick)
-  })
-}
-
 function makeBot (version) {
   const bot = new EventEmitter()
   bot.registry = registryLoader('bedrock_' + version)
@@ -86,19 +74,118 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(bot.entity.position.z, -4)
     })
 
-    it('after the event loop stalls, a send makes up no more than two ticks of movement', async function () {
-      // The server got no input while the loop was busy and kept the player still. Making up every missed tick at once
-      // (up to 8) put a walking bot a block or more ahead of it; the server pulled the bot back a second later, after
-      // mineflayer-pathfinder had already counted its goal as reached. Seen live on a Bedrock Dedicated Server 1.26.63.
+    it('each tick gets one input of its own, after one physics step, and a send in a tick already sent sends nothing', function () {
+      // The server moves the player one step for each input it gets. Sending once per timer call, with as many steps as
+      // ticks had passed, left about a third of the ticks with no input and put two steps in others: on a jump the
+      // server's player and the bot ended a block apart, and the server pulled the bot back, up to once a second on a
+      // climb. Seen live on a Bedrock Dedicated Server 1.26.63.
       const bot = makeWalkingBot(version)
+      const sent = []
+      let steps = 0
+      bot._client.queue = (name, params) => { if (name === 'player_auth_input') sent.push({ tick: params.tick, steps }) }
+      bot.on('physicsTick', () => steps++)
       bot.setControlState('forward', true)
-      bot.emit('spawn') // the first send runs at once
       const realNow = Date.now
-      Date.now = () => realNow() + 600 // twelve ticks go by before the next send
+      const realSetInterval = global.setInterval
+      let now = realNow()
+      let send = null
+      Date.now = () => now
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
       try {
-        assert.strictEqual(await stepsOfNextSend(bot), 2)
+        bot.emit('spawn') // the first send runs at once
+        // The timer calls at uneven times, as it does when the event loop is busy: twice in one tick, then late.
+        for (const ms of [20, 20, 30, 90, 10, 10, 120, 70, 50, 260]) { now += ms; send() }
+        const ticks = sent.map(p => p.tick)
+        for (let i = 1; i < ticks.length; i++) assert.strictEqual(ticks[i], ticks[i - 1] + 1n, `tick ${ticks[i]} follows ${ticks[i - 1]}`)
+        for (let i = 0; i < sent.length; i++) assert.strictEqual(sent[i].steps, i + 1, 'one physics step before each input')
+        assert.strictEqual(sent.length, 1 + Math.round(680 / 50), 'one input for each tick that passed')
       } finally {
         Date.now = realNow
+        global.setInterval = realSetInterval
+        bot._client.emit('close')
+      }
+    })
+
+    it('a correction that agrees with what the bot said for its tick leaves the bot where it has moved on to', function () {
+      // The correction names a tick a few back. Taking its position put a jumping bot back on the ground it had left.
+      const bot = makeWalkingBot(version)
+      const sent = []
+      bot._client.queue = (name, params) => { if (name === 'player_auth_input') sent.push({ tick: params.tick, position: { ...params.position } }) }
+      const realNow = Date.now
+      const realSetInterval = global.setInterval
+      let now = realNow()
+      let send = null
+      Date.now = () => now
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
+      try {
+        bot.emit('spawn')
+        for (let i = 0; i < 3; i++) { now += 50; send() }
+        const then = sent[1]
+        bot.entity.position.set(5, 70, 5) // where the bot has got to since
+        bot._client.emit('correct_player_move_prediction', { tick: then.tick, position: then.position })
+        assert.deepStrictEqual([bot.entity.position.x, bot.entity.position.y, bot.entity.position.z], [5, 70, 5])
+      } finally {
+        Date.now = realNow
+        global.setInterval = realSetInterval
+        bot._client.emit('close')
+      }
+    })
+
+    it('a correction that differs is taken for its tick, and the ticks since are played again from there', function () {
+      // The server plays the inputs after that tick from its own place for the player. Setting the bot down where the
+      // server had it ticks ago put the bot behind the server, and mid-jump they disagreed again at once.
+      const bot = makeWalkingBot(version)
+      const sent = []
+      bot._client.queue = (name, params) => { if (name === 'player_auth_input') sent.push({ tick: params.tick, position: { ...params.position }, delta: { ...params.delta } }) }
+      bot.setControlState('forward', true)
+      bot.setControlState('jump', true)
+      const realNow = Date.now
+      const realSetInterval = global.setInterval
+      let now = realNow()
+      let send = null
+      Date.now = () => now
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
+      try {
+        bot.emit('spawn')
+        for (let i = 0; i < 6; i++) { now += 50; send() }
+        const then = sent[2]
+        const here = bot.entity.position.clone()
+        const moves = []
+        bot.on('move', () => moves.push(bot.entity.position.clone()))
+        // The server had the player a block further east on that tick, at the same speed.
+        bot._client.emit('correct_player_move_prediction', { tick: then.tick, position: { ...then.position, x: then.position.x + 1 }, delta: then.delta, on_ground: false })
+        assert.ok(Math.abs(bot.entity.position.x - (here.x + 1)) < 1e-9, `x ${bot.entity.position.x} is the bot's own ${here.x} moved one east`)
+        assert.ok(Math.abs(bot.entity.position.y - here.y) < 1e-9, 'and as high as the ticks since have taken it')
+        assert.ok(Math.abs(bot.entity.position.z - here.z) < 1e-9)
+        assert.strictEqual(moves.length, 1)
+      } finally {
+        Date.now = realNow
+        global.setInterval = realSetInterval
+        bot._client.emit('close')
+      }
+    })
+
+    it('after the event loop stalls for long, a send makes up no more than ten ticks', function () {
+      // The server drops an input older than its rewind window, and holds the player still in ticks it got none for.
+      const bot = makeWalkingBot(version)
+      const sent = []
+      bot._client.queue = (name, params) => { if (name === 'player_auth_input') sent.push(params.tick) }
+      const realNow = Date.now
+      const realSetInterval = global.setInterval
+      let now = realNow()
+      let send = null
+      Date.now = () => now
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
+      try {
+        bot.emit('spawn')
+        now += 3000 // sixty ticks go by
+        send()
+        assert.strictEqual(sent.length, 1 + 10)
+        assert.strictEqual(sent[10] - sent[1], 9n, 'the last ten, in order')
+        assert.strictEqual(sent[10] - sent[0], 60n, 'up to the tick it is now')
+      } finally {
+        Date.now = realNow
+        global.setInterval = realSetInterval
         bot._client.emit('close')
       }
     })
