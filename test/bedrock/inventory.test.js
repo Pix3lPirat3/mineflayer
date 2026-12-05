@@ -36,6 +36,42 @@ for (const version of bedrockTestedVersions) {
       assert.doesNotThrow(() => serializer.createPacketBuffer(eq), 'mob_equipment must serialize')
     })
 
+    it('keeps the slot the bot chose when the server answers with the one it just left', function () {
+      const { bot } = makeBot(version)
+      bot.setQuickBarSlot(1)
+      // The server answers each use of the held item with the slot it had selected then.
+      bot._client.emit('player_hotbar', { selected_slot: 1, window_id: 'inventory', select_slot: true })
+      assert.strictEqual(bot.quickBarSlot, 1)
+      bot.setQuickBarSlot(0)
+      // An answer from before the change, arriving after it
+      bot._client.emit('player_hotbar', { selected_slot: 1, window_id: 'inventory', select_slot: true })
+      assert.strictEqual(bot.quickBarSlot, 0, 'the stale answer does not move the bot back')
+    })
+
+    it('takes a slot the server selects that the bot did not just leave', function () {
+      const { bot } = makeBot(version)
+      bot.setQuickBarSlot(1)
+      bot.setQuickBarSlot(0)
+      bot._client.emit('player_hotbar', { selected_slot: 4, window_id: 'inventory', select_slot: true })
+      assert.strictEqual(bot.quickBarSlot, 4)
+    })
+
+    it('takes the slot the bot left again once the change is no longer fresh', function () {
+      const { bot } = makeBot(version)
+      const realNow = Date.now
+      try {
+        let now = 1000000
+        Date.now = () => now
+        bot.setQuickBarSlot(1)
+        bot.setQuickBarSlot(0)
+        now += 5000
+        bot._client.emit('player_hotbar', { selected_slot: 1, window_id: 'inventory', select_slot: true })
+        assert.strictEqual(bot.quickBarSlot, 1)
+      } finally {
+        Date.now = realNow
+      }
+    })
+
     it('sets up an inventory window and a heldItem accessor', function () {
       const { bot } = makeBot(version)
       assert.ok(bot.inventory, 'inventory window exists')
