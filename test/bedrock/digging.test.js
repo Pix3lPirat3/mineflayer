@@ -189,6 +189,21 @@ for (const version of bedrockTestedVersions) {
       assert.deepStrictEqual(events, ['diggingAborted stone', 'diggingCompleted gravel'])
     })
 
+    // A walk hears that its dig has ended before it begins the next one, a tick later.
+    for (const [when, wait] of [['turns to its block', 0], ['breaks its block', 250]]) {
+      it(`a dig stopped while the bot ${when} says so at once`, async function () {
+        this.timeout(5000)
+        const { bot, first } = twoDigs()
+        bot.lookAt = () => new Promise(resolve => setTimeout(resolve, wait ? 0 : 1000))
+        let settled = false
+        bot.dig(first).catch(() => {}).then(() => { settled = true })
+        await new Promise(resolve => setTimeout(resolve, wait))
+        bot.stopDigging()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.strictEqual(settled, true)
+      })
+    }
+
     it('a dig begun while another is under way stops that one first', async function () {
       this.timeout(5000)
       const { bot, queued, first, second } = twoDigs()
