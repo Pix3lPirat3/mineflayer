@@ -56,6 +56,24 @@ for (const version of bedrockTestedVersions) {
       assert.deepStrictEqual(startEntry.position, { x: 5, y: 64, z: 7 })
     })
 
+    it("bot.dig does not turn to the block when asked to ignore the look, as mineflayer's own dig", async function () {
+      const bot = new EventEmitter()
+      bot.registry = registryLoader('bedrock_' + version)
+      bot.game = { gameMode: 'creative' }
+      bot.entity = { position: new Vec3(0, 64, 0), pitch: 0, yaw: 0, eyeHeight: 1.62 }
+      let looks = 0
+      bot.lookAt = async () => { looks++ }
+      bot.blockAt = () => ({ name: 'air' })
+      bot._bedrockWorldSupport = { supported: true }
+      bot._queueBlockAction = () => {}
+      injectDigging(bot)
+
+      for (const forceLook of ['ignore', false]) assert.strictEqual(await bot.dig({ position: new Vec3(0, 65, 0) }, forceLook), true)
+      assert.strictEqual(looks, 0, 'no look')
+      await bot.dig({ position: new Vec3(0, 65, 0) }, true)
+      assert.strictEqual(looks, 1, 'a look when asked for one')
+    })
+
     it('bot.dig lets go of the block once the server has broken it', async function () {
       // Without the closing abort_break the server keeps the bot down as breaking that position, and breaks whatever
       // block is put there next. Seen live on a Bedrock Dedicated Server 1.26.63: a hole filled back in was empty
