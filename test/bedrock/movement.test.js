@@ -66,6 +66,47 @@ for (const version of bedrockTestedVersions) {
       bot._client.emit('close')
     })
 
+    it('the tick sprint is let go on, with forward still held, goes out and is stepped with forward let go too', function () {
+      // The server goes on sprinting a player for as long as forward is held, whatever the sprint key does: a bot
+      // that sprinted one tick and walked on was put forward half a block every seven ticks. One tick without
+      // forward ends the sprint there. Seen live on a Bedrock Dedicated Server 1.26.60.
+      const bot = makeWalkingBot(version)
+      const sent = []
+      const stepped = []
+      bot._client.queue = (name, params) => { if (name === 'player_auth_input') sent.push(params) }
+      bot.on('physicsTick', () => stepped.push(bot.entity.velocity.z))
+      const flagsOf = params => Array.isArray(params.input_data) ? params.input_data : Object.keys(params.input_data).filter(k => params.input_data[k])
+      const realNow = Date.now
+      const realSetInterval = global.setInterval
+      let now = realNow()
+      let send = null
+      Date.now = () => now
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
+      const tick = () => { now += 50; send() }
+      try {
+        bot.setControlState('forward', true)
+        bot.setControlState('sprint', true)
+        bot.emit('spawn') // the first send runs at once
+        tick()
+        bot.setControlState('sprint', false)
+        tick()
+        tick()
+        const [, sprinting, letGo, walking] = sent
+        assert.ok(flagsOf(sprinting).includes('up') && flagsOf(sprinting).includes('sprinting'), 'it sprints forward')
+        assert.ok(flagsOf(letGo).includes('stop_sprinting'), 'the sprint ends on this tick')
+        assert.ok(!flagsOf(letGo).includes('up'), 'and forward is let go for it')
+        assert.deepStrictEqual(letGo.move_vector, { x: 0, z: 0 }, 'with no push forward')
+        assert.ok(flagsOf(walking).includes('up') && !flagsOf(walking).includes('sprinting'), 'the tick after walks forward')
+        assert.deepStrictEqual(walking.move_vector, { x: 0, z: 1 })
+        assert.ok(Math.abs(stepped[2]) < Math.abs(stepped[1]), 'the bot slowed on the tick it let go, as the server has it')
+        assert.strictEqual(bot.getControlState('forward'), true, 'forward is still held as far as the bot is told')
+      } finally {
+        Date.now = realNow
+        global.setInterval = realSetInterval
+        bot._client.emit('close')
+      }
+    })
+
     it('applies correct_player_move_prediction to bot.entity.position (feet from eye level)', function () {
       const { bot } = makeBot(version)
       bot._client.emit('correct_player_move_prediction', { position: { x: 10, y: 65.62, z: -4 } })
