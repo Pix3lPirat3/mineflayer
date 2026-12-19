@@ -236,5 +236,44 @@ for (const version of bedrockTestedVersions) {
       assert.ok(queued.some(q => q.action === 'abort_break' && q.position.x === 1), 'the bot let go of the first block')
       assert.deepStrictEqual(events, ['diggingAborted stone', 'diggingCompleted gravel'])
     })
+
+    // A bot standing on the bottom of a pool bobs up off it for a tick now and then. Off the ground a break is five
+    // times slower, so a bob as the dig begins must slow that tick alone, not the whole break.
+    const iceInWater = offGroundForMs => {
+      const bot = new EventEmitter()
+      bot.registry = registryLoader('bedrock_' + version)
+      bot.game = { gameMode: 'survival' }
+      bot.entity = { position: new Vec3(0.5, 64, 0.5), pitch: 0, yaw: 0, eyeHeight: 1.62, isInWater: true, effects: {} }
+      const began = Date.now()
+      Object.defineProperty(bot.entity, 'onGround', { get: () => Date.now() - began >= offGroundForMs })
+      bot.lookAt = async () => {}
+      bot._bedrockWorldSupport = { supported: true }
+      const queued = []
+      bot._queueBlockAction = (...entries) => { for (const e of entries) queued.push(e) }
+      // 200 ms standing on the bottom, five times that off it
+      const ice = { name: 'ice', position: new Vec3(0, 66, 0), digTime: (held, creative, inWater, notOnGround) => notOnGround ? 1000 : 200 }
+      bot.blockAt = () => queued.some(q => q.action === 'predict_break') ? { name: 'air', boundingBox: 'empty' } : ice
+      injectDigging(bot)
+      return { bot, ice, queued }
+    }
+
+    it('a tick off the ground as the dig begins slows that tick, not the whole dig', async function () {
+      this.timeout(5000)
+      const { bot, ice, queued } = iceInWater(60)
+      const began = Date.now()
+      assert.strictEqual(await bot.dig(ice, 'ignore'), true)
+      const took = Date.now() - began
+      assert.ok(took < 600, `the dig took ${took} ms, as if the whole of it were off the ground`)
+      assert.strictEqual(queued[0].action, 'start_break')
+    })
+
+    it('a dig off the ground the whole way still takes the off-ground time', async function () {
+      this.timeout(5000)
+      const { bot, ice } = iceInWater(Infinity)
+      const began = Date.now()
+      assert.strictEqual(await bot.dig(ice, 'ignore'), true)
+      const took = Date.now() - began
+      assert.ok(took >= 950, `the dig took ${took} ms`)
+    })
   })
 }
