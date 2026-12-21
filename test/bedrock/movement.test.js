@@ -172,6 +172,28 @@ for (const version of bedrockTestedVersions) {
       }
     })
 
+    it('a sneaking bot says where it is, and is put where the server has it, by the feet + 1.62 as when it stands', function () {
+      // The eyes come down to 1.27 with a sneak, but a player's position in a packet does not: read with 1.27, each of
+      // the server's answers lifted the bot 0.35 off the ground, and sneaking doesn't hold a body in the air at an edge.
+      const { bot, sent } = makeBot(version)
+      bot.entity.eyeHeight = 1.27
+      bot._client.emit('correct_player_move_prediction', { position: { x: 10, y: 65.62, z: -4 } })
+      assert.ok(Math.abs(bot.entity.position.y - 64) < 1e-9, `feet at 64, not ${bot.entity.position.y}`)
+      bot.physicsEnabled = false
+      const realSetInterval = global.setInterval
+      let send = null
+      global.setInterval = (fn) => { send = fn; return { unref () {} } }
+      try {
+        bot.emit('spawn')
+        send()
+        const input = sent.find(p => p.name === 'player_auth_input')
+        assert.ok(Math.abs(input.params.position.y - 65.62) < 1e-9, `says 65.62, not ${input.params.position.y}`)
+      } finally {
+        global.setInterval = realSetInterval
+        bot._client.emit('close')
+      }
+    })
+
     it('a correction that differs is taken for its tick, and the ticks since are played again from there', function () {
       // The server plays the inputs after that tick from its own place for the player. Setting the bot down where the
       // server had it ticks ago put the bot behind the server, and mid-jump they disagreed again at once.

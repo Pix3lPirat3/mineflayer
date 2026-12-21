@@ -5,6 +5,7 @@
 // locking it here keeps the whole entity/interaction surface regression-proof without a live server.
 const assert = require('assert')
 const { EventEmitter } = require('events')
+const Vec3 = require('vec3')
 const registryLoader = require('prismarine-registry')
 const injectEntities = require('../../lib/bedrock_plugins/entities')
 const { bedrockTestedVersions } = require('../../lib/version')
@@ -47,6 +48,13 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(e.name, 'zombie')
       assert.ok(e.type, 'type resolved from the registry')
       assert.strictEqual(e.position.x, 10)
+    })
+
+    it('a player who sneaks stays on the ground: move_player gives the feet + 1.62 either way', function () {
+      const bot = makeBot(version)
+      const e = bot.entities[7] = { id: 7, type: 'player', eyeHeight: 1.27, position: new Vec3(0, 0, 0) }
+      bot._client.emit('move_player', { runtime_id: 7, position: { x: 3, y: 65.62, z: 4 }, yaw: 0, pitch: 0, head_yaw: 0, on_ground: true, mode: 'normal' })
+      assert.ok(Math.abs(e.position.y - 64) < 1e-9, `feet at 64, not ${e.position.y}`)
     })
 
     it('resolves an unknown entity type to a safe placeholder without throwing', function () {
