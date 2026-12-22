@@ -29,7 +29,7 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(bot.abilities.permissionLevel, 'operator')
       assert.strictEqual(bot.abilities.flags.build, true)
       assert.strictEqual(bot.abilities.allowed.may_fly, true)
-      assert.strictEqual(bot.abilities.walkSpeed, 0.1)
+      assert.strictEqual(bot.abilities.walkingSpeed, 0.1)
     })
 
     it('exposes adventure settings', function () {

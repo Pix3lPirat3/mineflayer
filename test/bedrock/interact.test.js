@@ -100,7 +100,7 @@ for (const version of bedrockTestedVersions) {
       check(sent[0])
     })
 
-    it('placeBlock emits a serializable click_block with empty actions', async function () {
+    it('a placement sends a serializable click_block with empty actions', async function () {
       const { Vec3 } = require('vec3')
       const { bot, sent } = makeBot()
       bot.registry = registryLoader('bedrock_' + version)
@@ -111,7 +111,7 @@ for (const version of bedrockTestedVersions) {
       bot.entity.position = new Vec3(0, 64, 0)
       bot.entity.eyeHeight = 1.62
       const ref = { position: new Vec3(0, 63, 0), stateId: -567203660 }
-      await bot.placeBlock(ref, { x: 0, y: 1, z: 0 })
+      await bot._genericPlace(ref, new Vec3(0, 1, 0), { swingArm: 'right' }) // what placeBlock sends, without its wait for the server
       const tx = sent.find(p => p.name === 'inventory_transaction')
       assert.ok(tx, 'inventory_transaction should be sent')
       assert.strictEqual(tx.params.transaction.transaction_data.action_type, 'click_block')
