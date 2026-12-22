@@ -8,9 +8,11 @@ const { EventEmitter } = require('events')
 const injectContainers = require('../../lib/bedrock_plugins/containers')
 const { bedrockTestedVersions } = require('../../lib/version')
 
-function makeBot () {
+// The plugin loads prismarine-windows from the version's game data.
+function makeBot (version) {
   const bot = new EventEmitter()
   const sent = []
+  bot.registry = require('prismarine-registry')('bedrock_' + version)
   bot._client = new EventEmitter()
   bot._client.queue = (name, params) => sent.push({ name, params })
   bot._bedrockItemFromNotch = (it) => (it && it.network_id ? { name: 'stone', count: it.count } : null)
@@ -21,7 +23,7 @@ function makeBot () {
 for (const version of bedrockTestedVersions) {
   describe(`bedrock ${version} containers plugin`, function () {
     it('opens, fills, records a property, and closes a container', function () {
-      const { bot } = makeBot()
+      const { bot } = makeBot(version)
       let opened = null
       let filled = 0
       let closed = false
@@ -29,7 +31,7 @@ for (const version of bedrockTestedVersions) {
       bot.on('windowUpdate', w => { filled = w.slots.filter(Boolean).length })
       bot.on('windowClose', () => { closed = true })
 
-      bot._client.emit('container_open', { window_id: 2, window_type: 'container', coordinates: { x: 1, y: 2, z: 3 }, runtime_entity_id: -1n })
+      bot._client.emit('container_open', { window_id: 2, window_type: 'furnace', coordinates: { x: 1, y: 2, z: 3 }, runtime_entity_id: -1n })
       assert.ok(opened, 'windowOpen should fire')
       assert.strictEqual(bot.currentWindow.id, 2)
       assert.deepStrictEqual(bot.currentWindow.position, { x: 1, y: 2, z: 3 })
@@ -45,9 +47,22 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(closed, true)
     })
 
+    it('opens a chest when its contents come, which say how many slots it has', function () {
+      const { bot } = makeBot(version)
+      bot.inventory = Object.assign(new EventEmitter(), { slots: new Array(46).fill(null) })
+      let opened = 0
+      bot.on('windowOpen', () => { opened++ })
+      bot._client.emit('container_open', { window_id: 4, window_type: 'container', coordinates: { x: 1, y: 2, z: 3 }, runtime_entity_id: -1n })
+      assert.strictEqual(opened, 0, 'not before its contents')
+      bot._client.emit('inventory_content', { window_id: 4, input: new Array(27).fill({ network_id: 0 }) })
+      assert.strictEqual(opened, 1)
+      assert.strictEqual(bot.currentWindow.id, 4)
+      assert.strictEqual(bot.currentWindow.inventoryStart, 27)
+    })
+
     it('bot.closeWindow sends container_close and clears the window', function () {
-      const { bot, sent } = makeBot()
-      bot._client.emit('container_open', { window_id: 3, window_type: 'container', coordinates: { x: 0, y: 0, z: 0 }, runtime_entity_id: -1n })
+      const { bot, sent } = makeBot(version)
+      bot._client.emit('container_open', { window_id: 3, window_type: 'furnace', coordinates: { x: 0, y: 0, z: 0 }, runtime_entity_id: -1n })
       let closed = false
       bot.on('windowClose', () => { closed = true })
       bot.closeWindow()
