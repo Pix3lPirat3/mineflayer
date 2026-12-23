@@ -95,6 +95,35 @@ for (const version of bedrockTestedVersions) {
       assert.deepStrictEqual(withSticks([]).recipesAll('stick').map(r => r.id), [7, 8, 9], 'recipesAll still lists every recipe')
     })
 
+    it('takes only the members of a tag the registry lists, not every item with its word in the name', async function () {
+      const reg = require('prismarine-registry')('bedrock_' + version)
+      // A list of its own for this bot: the registry's objects may be shared.
+      const registry = Object.create(reg, { itemTags: { value: { 'minecraft:egg': ['minecraft:egg'] } } })
+      const placed = []
+      const bot = new EventEmitter()
+      bot.registry = registry
+      const slots = new Array(46).fill(null)
+      const hold = (slot, name) => { slots[slot] = { name, type: reg.itemsByName[name].id, count: 1, stackId: slot } }
+      hold(36, 'leather_leggings')
+      bot.inventory = { slots, items: () => slots.map((it, i) => it && Object.assign({}, it, { slot: i })).filter(Boolean), updateSlot: (i, item) => { slots[i] = item } }
+      bot.currentWindow = { id: 0 }
+      bot._bedrockItemFromNotch = (it) => ({ type: reg.itemsByName.cake.id, name: 'cake', count: it.count })
+      bot._client = new EventEmitter()
+      bot._client.queue = (name, params) => {
+        const req = params.requests[0]
+        for (const a of req.actions) if (a.type_id === 'place') placed.push(a.source.slot)
+        setImmediate(() => bot._client.emit('item_stack_response', { responses: [{ request_id: req.request_id, status: 'ok', containers: [] }] }))
+      }
+      injectCrafting(bot)
+      bot._client.emit('crafting_data', { shaped_recipes: [], shapeless_recipes: [{ recipe_id: 'test:cake', network_id: 11, input: [{ type: 'valid', descriptor_type: 'item_tag', tag: 'minecraft:egg', count: 1 }], output: [{ network_id: 1, count: 1 }] }] })
+      assert.deepStrictEqual(bot.recipesFor('cake'), [], 'leggings are no egg')
+      hold(37, 'egg')
+      const [recipe] = bot.recipesFor('cake')
+      assert.ok(recipe, 'an egg is')
+      await bot.craft(recipe, 1)
+      assert.deepStrictEqual(placed, [1], 'and the egg goes into the grid, not the leggings before it')
+    })
+
     it('craft places the ingredient, sends the verified craft actions, and stores the result', async function () {
       const registryLoader = require('prismarine-registry')
       const reg = registryLoader('bedrock_' + version)
