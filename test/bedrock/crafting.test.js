@@ -111,6 +111,41 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(slots[36].count, 3, 'one log consumed from the stack')
     })
 
+    it('craft asks for and takes every result of a recipe that gives something back', async function () {
+      // A block of honey is made of four bottles of it and gives the bottles back.
+      const reg = require('prismarine-registry')('bedrock_' + version)
+      const id = name => reg.itemsByName[name].id
+      const serializer = require('bedrock-protocol/src/transforms/serializer').createSerializer(version)
+      const bot = new EventEmitter()
+      bot.registry = reg
+      const slots = new Array(46).fill(null)
+      for (let i = 0; i < 4; i++) slots[36 + i] = { name: 'honey_bottle', type: id('honey_bottle'), count: 1, stackId: 10 + i }
+      bot.inventory = { slots, items: () => slots.map((it, i) => it && Object.assign({}, it, { slot: i })).filter(Boolean), updateSlot: (i, item) => { slots[i] = item } }
+      bot.currentWindow = { id: 0 }
+      bot._bedrockItemFromNotch = (it) => ({ type: it.network_id, count: it.count })
+      bot._client = new EventEmitter()
+      let craft
+      bot._client.queue = (name, params) => {
+        const req = params.requests[0]
+        const place = req.actions.find(a => a.type_id === 'place')
+        if (!place) craft = { name, params }
+        const containers = place
+          ? [{ slot_type: { container_id: 'crafting_input' }, slots: [{ slot: place.destination.slot, count: 1, item_stack_id: 99 }] }]
+          : req.actions.filter(a => a.type_id === 'take').map((a, i) => ({ slot_type: a.destination.slot_type, slots: [{ slot: a.destination.slot, count: a.count, item_stack_id: 200 + i }] }))
+        setImmediate(() => bot._client.emit('item_stack_response', { responses: [{ request_id: req.request_id, status: 'ok', containers }] }))
+      }
+      injectCrafting(bot)
+      const bottle = { type: 'valid', descriptor_type: 'name', name: 'minecraft:honey_bottle', count: 1 }
+      bot._client.emit('crafting_data', { shaped_recipes: [{ recipe_id: 'minecraft:honey_block', network_id: 77, width: 2, height: 2, input: [bottle, bottle, bottle, bottle], output: [{ network_id: id('honey_block'), count: 1 }, { network_id: id('glass_bottle'), count: 4 }] }] })
+      const [recipe] = bot.recipesAll('honey_block')
+      assert.strictEqual(recipe.result.type, id('honey_block'), 'the recipe is known by what it is for')
+      await bot.craft(recipe, 1)
+      const asked = craft.params.requests[0].actions.slice(5)
+      assert.deepStrictEqual(asked.map(a => [a.type_id, a.result_slot_id ?? a.count]), [['create', 0], ['take', 1], ['create', 1], ['take', 4]])
+      assert.doesNotThrow(() => serializer.createPacketBuffer(craft), 'the request must serialize')
+      assert.deepStrictEqual(slots.filter(Boolean).map(i => [i.type, i.count, i.stackId]), [[id('honey_block'), 1, 200], [id('glass_bottle'), 4, 201]], 'both are in the bag, with the ids the server gave them')
+    })
+
     it('craft on a table places a shaped 3x3 recipe into the right grid cells (skipping gaps)', async function () {
       const { EventEmitter } = require('events')
       const registryLoader = require('prismarine-registry')
