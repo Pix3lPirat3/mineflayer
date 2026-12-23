@@ -211,6 +211,27 @@ for (const version of bedrockTestedVersions) {
       // (wire serialization of the transaction is covered by the live BDS test, which uses real inventory Items)
     })
 
+    it('unequip off-hand names the slot as an item_stack_request does, 1', async function () {
+      const { bot, sent } = makeBot(version)
+      bot.inventory.updateSlot(45, { name: 'shield', type: 355, count: 1, stackId: 3 })
+      bot.currentWindow = { id: 1, type: 'inventory' }
+      bot._client.queue = (name, params) => {
+        sent.push({ name, params })
+        const [request] = params.requests
+        const { source, destination } = request.actions[0]
+        const known = source.slot === 1 && source.stack_id === 3
+        setImmediate(() => bot._client.emit('item_stack_response', {
+          responses: [{ request_id: request.request_id, status: known ? 'ok' : 49, containers: known ? [{ slot_type: { container_id: 'offhand' }, slots: [{ slot: 1, count: 0 }] }, { slot_type: destination.slot_type, slots: [{ slot: destination.slot, count: 1, item_stack_id: 3 }] }] : [] }]
+        }))
+      }
+      await bot.unequip('off-hand')
+      assert.strictEqual(sent[0].params.requests[0].actions[0].source.slot_type.container_id, 'offhand')
+      assert.doesNotThrow(() => serializer.createPacketBuffer(sent[0]), 'item_stack_request must serialize')
+      assert.ok(!bot.inventory.slots[45], 'the off-hand is empty')
+      assert.strictEqual(bot.inventory.slots[9].name, 'shield', 'and the shield in the bag')
+      assert.strictEqual(bot.inventory.slots[9].stackId, 3)
+    })
+
     it('depositItem emits a serializable place into the container container_id', function () {
       const { bot, sent } = makeBot(version)
       bot.currentWindow = { id: 5, type: 'container', slots: [] }
