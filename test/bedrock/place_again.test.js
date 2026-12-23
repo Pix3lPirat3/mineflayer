@@ -119,3 +119,56 @@ describe('bedrock placement clicked again as the held stack changes', function (
     assert.strictEqual(s.clicks.length, 1)
   })
 })
+
+// The click itself, from the plugin that sends it. A look down takes a player's half a second here, and the bot jumps
+// for as long as jump is held: 12 ticks a jump, its feet a block up from the third to the eighth.
+describe('bedrock placement under a jumping bot', function () {
+  const injectInteract = require('../../lib/bedrock_plugins/interact')
+  const JUMP = [0, 0.42, 0.753, 1.001, 1.166, 1.249, 1.252, 1.177, 1.024, 0.797, 0.495, 0.121]
+
+  function jumpingBot ({ jump = true, item = 'dirt', lookMs = 500 } = {}) {
+    const clicks = []
+    let tick = 0
+    const keys = { jump }
+    const bot = {
+      quickBarSlot: 0,
+      registry: { blocksByName: { dirt: { boundingBox: 'block' }, torch: { boundingBox: 'empty' } } },
+      heldItem: { type: 1, name: item, count: 6 },
+      getControlState: key => keys[key] === true,
+      entities: {},
+      entity: { id: 1, position: new Vec3(0.5, 70, 0.5), velocity: new Vec3(0, 0, 0), width: 0.6, height: 1.8, eyeHeight: 1.62, onGround: true },
+      _client: { entityId: 1n, queue: name => { if (name === 'inventory_transaction') clicks.push(bot.entity.position.y) } },
+      lookAt: () => new Promise(resolve => setTimeout(resolve, lookMs))
+    }
+    const timer = setInterval(() => {
+      const at = keys.jump ? tick++ % JUMP.length : 0
+      const y = 70 + JUMP[at]
+      bot.entity.velocity.y = y - bot.entity.position.y
+      bot.entity.position.y = y
+      bot.entity.onGround = at === 0
+    }, 50)
+    injectInteract(bot)
+    return { bot, clicks, end: () => clearInterval(timer) }
+  }
+
+  for (const lookMs of [0, 100, 200, 300, 400, 500]) {
+    it(`clicks with the body clear of the cell after a look of ${lookMs} ms`, async () => {
+      const s = jumpingBot({ lookMs })
+      await s.bot._genericPlace({ position: FLOOR, stateId: 1 }, new Vec3(0, 1, 0))
+      s.end()
+      assert.strictEqual(s.clicks.length, 1)
+      assert.ok(s.clicks[0] >= CELL.y + 1, `clicked with the feet at ${s.clicks[0]}`)
+    })
+  }
+
+  it('clicks at once when it stands in the cell, or holds nothing solid', async () => {
+    for (const options of [{ jump: false }, { item: 'torch' }]) {
+      const s = jumpingBot({ ...options, lookMs: 0 })
+      const began = Date.now()
+      await s.bot._genericPlace({ position: FLOOR, stateId: 1 }, new Vec3(0, 1, 0))
+      s.end()
+      assert.strictEqual(s.clicks.length, 1)
+      assert.ok(Date.now() - began < 400, `took ${Date.now() - began} ms`)
+    }
+  })
+})
