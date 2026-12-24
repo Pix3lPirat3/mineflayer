@@ -117,6 +117,68 @@ for (const version of bedrockTestedVersions) {
       assert.ok(!bot.inventory.slots[36], 'source hotbar slot cleared')
     })
 
+    // A bot in iron boots with leather ones in its bag, and a server that refuses to place onto a slot that is taken.
+    function makeWearer (at) {
+      const { bot, sent } = makeBot(version)
+      bot.currentWindow = null
+      bot.openInventory = () => { bot.currentWindow = { id: 0 }; sent.push({ name: 'open' }) }
+      bot.closeWindow = () => { bot.currentWindow = null; sent.push({ name: 'close' }) }
+      bot.inventory.updateSlot(8, { name: 'iron_boots', type: 349, count: 1, stackId: 1 })
+      bot.inventory.updateSlot(at, { name: 'leather_boots', type: 341, count: 1, stackId: 3 })
+      const answer = { refuse: false }
+      bot._client.queue = (name, params) => {
+        sent.push({ name, params })
+        if (name !== 'item_stack_request') return
+        const { request_id: id, actions: [action] } = params.requests[0]
+        const taken = action.type_id === 'place' && action.destination.slot_type.container_id === 'armor' && bot.inventory.slots[8]
+        setImmediate(() => bot._client.emit('item_stack_response', { responses: [answer.refuse || taken ? { request_id: id, status: 50 } : { request_id: id, status: 'ok', containers: [] }] }))
+      }
+      return { bot, sent, answer }
+    }
+
+    it('equip puts armor on over the piece worn as a swap, and closes the screen it opened', async function () {
+      for (const [at, container, slot] of [[36, 'hotbar', 0], [20, 'inventory', 20]]) {
+        const { bot, sent } = makeWearer(at)
+        await bot.equip('leather_boots', 'feet')
+        const request = sent.find(p => p.name === 'item_stack_request')
+        const [action] = request.params.requests[0].actions
+        assert.strictEqual(action.type_id, 'swap')
+        assert.deepStrictEqual(action.source, { slot_type: { container_id: container }, slot, stack_id: 3 })
+        assert.deepStrictEqual(action.destination, { slot_type: { container_id: 'armor' }, slot: 3, stack_id: 1 })
+        assert.doesNotThrow(() => serializer.createPacketBuffer(request))
+        assert.strictEqual(bot.inventory.slots[8].name, 'leather_boots', 'worn')
+        assert.strictEqual(bot.inventory.slots[at].name, 'iron_boots', 'what was worn is where the new piece was')
+        assert.deepStrictEqual(sent.map(p => p.name), ['open', 'item_stack_request', 'close'])
+      }
+    })
+
+    it('equip and unequip throw when the server refuses, and leave the slots as they are', async function () {
+      const { bot, answer } = makeWearer(36)
+      answer.refuse = true
+      await assert.rejects(bot.equip('leather_boots', 'feet'), /leather_boots to feet: the server refused it \(status 50\)/)
+      await assert.rejects(bot.unequip('feet'), /unequip: feet: the server refused it/)
+      assert.strictEqual(bot.inventory.slots[8].name, 'iron_boots')
+      assert.strictEqual(bot.inventory.slots[36].name, 'leather_boots')
+      assert.strictEqual(bot.currentWindow, null, 'the screen is closed all the same')
+    })
+
+    it('equip and unequip leave a window the caller opened open', async function () {
+      const { bot, sent } = makeWearer(20)
+      const window = bot.currentWindow = { id: 0 }
+      await bot.unequip('feet')
+      await bot.equip('leather_boots', 'feet')
+      await bot.equip('iron_boots', 'hand')
+      assert.strictEqual(bot.currentWindow, window)
+      assert.ok(!sent.some(p => p.name === 'open' || p.name === 'close'))
+    })
+
+    it('equip to the hand from the main inventory closes the screen it opened', async function () {
+      const { bot, sent } = makeWearer(20)
+      await bot.equip('leather_boots', 'hand')
+      assert.strictEqual(bot.inventory.slots[36].name, 'leather_boots')
+      assert.deepStrictEqual(sent.map(p => p.name), ['open', 'item_stack_request', 'close'])
+    })
+
     it('toss drops from the item slot and shrinks the stack on the ok response', async function () {
       const { bot, sent } = makeBot(version)
       bot.entity = { id: 77, setEquipment () {}, position: { x: 0, y: 64, z: 0 } }
@@ -147,6 +209,27 @@ for (const version of bedrockTestedVersions) {
       assert.ok(bot.inventory.slots[45] && bot.inventory.slots[45].name === 'shield', 'shield worn in the off-hand slot (45)')
       assert.ok(!bot.inventory.slots[36], 'source hotbar slot cleared')
       // (wire serialization of the transaction is covered by the live BDS test, which uses real inventory Items)
+    })
+
+    it('unequip off-hand names the slot as an item_stack_request does, 1', async function () {
+      const { bot, sent } = makeBot(version)
+      bot.inventory.updateSlot(45, { name: 'shield', type: 355, count: 1, stackId: 3 })
+      bot.currentWindow = { id: 1, type: 'inventory' }
+      bot._client.queue = (name, params) => {
+        sent.push({ name, params })
+        const [request] = params.requests
+        const { source, destination } = request.actions[0]
+        const known = source.slot === 1 && source.stack_id === 3
+        setImmediate(() => bot._client.emit('item_stack_response', {
+          responses: [{ request_id: request.request_id, status: known ? 'ok' : 49, containers: known ? [{ slot_type: { container_id: 'offhand' }, slots: [{ slot: 1, count: 0 }] }, { slot_type: destination.slot_type, slots: [{ slot: destination.slot, count: 1, item_stack_id: 3 }] }] : [] }]
+        }))
+      }
+      await bot.unequip('off-hand')
+      assert.strictEqual(sent[0].params.requests[0].actions[0].source.slot_type.container_id, 'offhand')
+      assert.doesNotThrow(() => serializer.createPacketBuffer(sent[0]), 'item_stack_request must serialize')
+      assert.ok(!bot.inventory.slots[45], 'the off-hand is empty')
+      assert.strictEqual(bot.inventory.slots[9].name, 'shield', 'and the shield in the bag')
+      assert.strictEqual(bot.inventory.slots[9].stackId, 3)
     })
 
     it('depositItem emits a serializable place into the container container_id', function () {
