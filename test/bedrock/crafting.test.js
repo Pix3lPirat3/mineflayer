@@ -36,6 +36,118 @@ const craftingData = {
   ]
 }
 
+// A bot in front of a stand-in for the server that keeps an inventory and the crafting grids as a real one does (seen on
+// 1.26.70): a place onto a taken cell is refused with 50, a stack that isn't where a request says with 49, and a grid
+// whose screen isn't open with 65; a stack goes by its request's id until the answer; and neither closing a screen nor
+// dying empties a grid. `holding` is [slot, name, count] of the inventory, by the server's slots.
+function craftingBot (version, holding = []) {
+  const reg = require('prismarine-registry')('bedrock_' + version)
+  const Item = require('prismarine-item')(reg)
+  const windows = require('prismarine-windows')(reg)
+  const bot = new EventEmitter()
+  const javaSlot = slot => slot < 9 ? 36 + slot : slot
+  let ids = 100
+  const stack = (name, count) => ({ name, count, id: ids++ })
+  const server = { bag: new Array(36).fill(null), grid: {}, screen: null, dropped: [], placed: 0, onPlaced: () => {} }
+  const at = ({ slot_type: { container_id: container }, slot }) => container === 'crafting_input' ? [server.grid, slot] : [server.bag, slot]
+  const itemOf = s => s ? Object.assign(new Item(reg.itemsByName[s.name].id, s.count), { stackId: s.id }) : null
+  const recipes = new Map()
+  server.sendBag = () => {
+    server.bag.forEach((s, slot) => bot.inventory.updateSlot(javaSlot(slot), itemOf(s)))
+    bot._client.emit('inventory_content', { window_id: 'ui', input: Array.from({ length: 54 }, (_, cell) => server.grid[cell] ? { stack: server.grid[cell] } : { network_id: 0 }) })
+  }
+  const run = (request) => {
+    const changed = new Map()
+    let made = null
+    const note = (where) => changed.set(where.slot_type.container_id + where.slot, where)
+    for (const a of request.actions) {
+      if (a.type_id === 'craft_recipe') { made = { ...recipes.get(a.recipe_network_id) }; continue }
+      if (a.type_id === 'take') {
+        const [to, slot] = at(a.destination)
+        if (a.source.stack_id !== request.request_id || !made || made.count < a.count) return 49
+        if ((to[slot]?.id ?? 0) !== a.destination.stack_id) return 50
+        made.count -= a.count
+        if (to[slot]) to[slot].count += a.count
+        else to[slot] = stack(made.name, a.count)
+        note(a.destination)
+        continue
+      }
+      for (const where of [a.source, a.destination]) {
+        if (where?.slot_type.container_id === 'crafting_input' && server.screen !== (where.slot < 32 ? 'inventory' : 'workbench')) return 65
+      }
+      const [from, slot] = at(a.source)
+      const there = from[slot]
+      if (!there || (there.id !== a.source.stack_id && there.request !== a.source.stack_id) || there.count < a.count) return 49
+      if (a.type_id === 'place') {
+        const [to, dest] = at(a.destination)
+        if ((to[dest]?.id ?? 0) !== a.destination.stack_id && to[dest]?.request !== a.destination.stack_id) return 50
+        if (to[dest]) to[dest].count += a.count
+        else to[dest] = { ...(there.count === a.count ? there : stack(there.name, a.count)), count: a.count, request: request.request_id }
+        note(a.destination)
+      } else if (a.type_id === 'drop') server.dropped.push([there.name, a.count])
+      there.count -= a.count
+      if (!there.count) from[slot] = null
+      note(a.source)
+    }
+    return [...changed.values()].map(where => {
+      const [box, slot] = at(where)
+      return { slot_type: where.slot_type, slots: [{ slot, count: box[slot]?.count ?? 0, item_stack_id: box[slot]?.id }] }
+    })
+  }
+  bot.registry = reg
+  bot.isAlive = true
+  bot.inventory = windows.createWindow(0, 'minecraft:inventory', 'Inventory')
+  bot.currentWindow = null
+  bot._client = new EventEmitter()
+  bot._bedrockItemFromNotch = it => it?.stack ? itemOf(it.stack) : it?.network_id ? new Item(it.network_id, it.count) : null
+  bot._client.queue = (name, params) => {
+    if (name !== 'item_stack_request') return
+    const request = JSON.parse(JSON.stringify(params.requests[0]))
+    if (server.silent) return
+    const craft = request.actions.some(a => a.type_id === 'craft_recipe')
+    if (craft && server.beforeCraft) server.beforeCraft()
+    const before = JSON.stringify([server.bag, server.grid])
+    const outcome = run(request)
+    const ok = Array.isArray(outcome)
+    if (!ok) [server.bag, server.grid] = JSON.parse(before)
+    setImmediate(() => {
+      bot._client.emit('item_stack_response', { responses: [{ request_id: request.request_id, status: ok ? 'ok' : outcome, containers: ok ? outcome : [] }] })
+      if (ok && !craft && request.actions[0].destination?.slot_type.container_id === 'crafting_input') server.onPlaced(++server.placed)
+    })
+  }
+  const open = (type) => { server.screen = type; bot.currentWindow = { id: 1, type }; bot.emit('windowOpen', bot.currentWindow) }
+  bot.openInventory = () => open('inventory')
+  bot.openContainer = async () => { setImmediate(() => { open('workbench'); server.sendBag() }) }
+  bot.closeWindow = (window) => { server.screen = null; bot.currentWindow = null; bot.emit('windowClose', window) }
+  injectCrafting(bot)
+  for (const [slot, name, count] of holding) server.bag[slot] = stack(name, count)
+  server.sendBag()
+  const recipe = (id, output, count, input) => {
+    recipes.set(id, { name: output, count })
+    const cells = input.map(name => name ? { type: 'valid', descriptor_type: 'name', name: 'minecraft:' + name, count: 1 } : { type: 'invalid' })
+    const width = Math.ceil(Math.sqrt(input.length))
+    return { recipe_id: 'test:' + output, network_id: id, width, height: input.length / width, input: cells, output: [{ network_id: reg.itemsByName[output].id, count }] }
+  }
+  bot._client.emit('crafting_data', { shaped_recipes: [recipe(1, 'oak_planks', 4, ['oak_log']), recipe(2, 'crafting_table', 1, new Array(4).fill('oak_planks')), recipe(3, 'chest', 1, ['oak_planks', 'oak_planks', 'oak_planks', 'oak_planks', null, 'oak_planks', 'oak_planks', 'oak_planks', 'oak_planks'])] })
+  const counted = list => list.filter(Boolean).reduce((sum, { name, count }) => ({ ...sum, [name]: (sum[name] ?? 0) + count }), {})
+  return {
+    bot,
+    server,
+    craft: (name, count) => bot.craft(bot.recipesAll(name)[0], count, name === 'chest' ? { name: 'crafting_table' } : null),
+    // What the server holds; the bot's own copy has to be the same, slot for slot and id for id.
+    held: () => {
+      server.bag.forEach((s, slot) => {
+        const mine = bot.inventory.slots[javaSlot(slot)]
+        assert.deepStrictEqual(mine && [mine.name, mine.count, mine.stackId], s && [s.name, s.count, s.id], `the bot's own copy of slot ${slot}`)
+      })
+      return counted(server.bag)
+    },
+    inGrid: () => counted(Object.values(server.grid))
+  }
+}
+// Every slot but the first `from` taken, by things that don't stack.
+const swords = (from, to = 36) => Array.from({ length: to - from }, (_, i) => [from + i, 'wooden_sword', 1])
+
 for (const version of bedrockTestedVersions) {
   describe(`bedrock ${version} crafting plugin`, function () {
     it('parses crafting_data into a recipe index keyed by result', function () {
@@ -299,6 +411,104 @@ for (const version of bedrockTestedVersions) {
       bot._client.emit('crafting_data', craftingData)
       await assert.rejects(() => bot.craft({ id: 99, requiresTable: true, result: { type: 5, count: 1 }, ingredients: [] }), /crafting table/)
       await assert.rejects(() => bot.craft({ id: 1, requiresTable: false, result: { type: 5, count: 1 }, ingredients: [{ name: 'diamond' }] }), /missing ingredient/)
+    })
+
+    describe('the crafting grid', function () {
+      this.timeout(10000) // the adapter waits a moment after every place
+
+      it('a craft with no room for the result says so before it puts anything in the grid', async function () {
+        const { server, craft, held, inGrid } = craftingBot(version, [[0, 'oak_log', 2], ...swords(1)])
+        for (let i = 0; i < 2; i++) await assert.rejects(() => craft('oak_planks'), /no free inventory slot for the result/)
+        assert.strictEqual(server.placed, 0)
+        assert.deepStrictEqual(inGrid(), {})
+        assert.deepStrictEqual(held(), { oak_log: 2, wooden_sword: 35 })
+        server.bag[5] = null
+        server.sendBag()
+        await craft('oak_planks')
+        assert.deepStrictEqual(held(), { oak_log: 1, wooden_sword: 34, oak_planks: 4 }, 'and goes through once there is room')
+      })
+
+      it('the slot the ingredients leave empty is room, and so is a stack of the same thing', async function () {
+        const last = craftingBot(version, [[0, 'oak_log', 1], ...swords(1)])
+        await last.craft('oak_planks')
+        assert.deepStrictEqual(last.held(), { wooden_sword: 35, oak_planks: 4 })
+        const joined = craftingBot(version, [[0, 'oak_log', 3], [1, 'oak_planks', 62], [2, 'oak_planks', 60], ...swords(3)])
+        await joined.craft('oak_planks')
+        assert.deepStrictEqual(joined.held(), { oak_log: 2, wooden_sword: 33, oak_planks: 126 }, 'over two stacks')
+        await assert.rejects(() => joined.craft('oak_planks'), /no free inventory slot/, 'room for two of four is not enough')
+      })
+
+      it('a missing ingredient is told before anything is placed', async function () {
+        const { bot, server, held } = craftingBot(version, [[0, 'oak_planks', 3]])
+        await assert.rejects(() => bot.craft(bot.recipesAll('crafting_table')[0], 1), /missing ingredient/)
+        assert.strictEqual(server.placed, 0)
+        assert.deepStrictEqual(held(), { oak_planks: 3 })
+      })
+
+      it('a craft the server refuses leaves nothing in the grid, on the ground when the inventory is full', async function () {
+        const { server, craft, held, inGrid } = craftingBot(version, [[0, 'oak_log', 1], ...swords(1)])
+        // Something is picked up into the slot the log left, just before the craft.
+        server.beforeCraft = () => { server.bag[0] = { name: 'diamond', count: 1, id: 7 }; server.sendBag() }
+        await assert.rejects(() => craft('oak_planks'), /rejected \(status 50\)/)
+        assert.deepStrictEqual(inGrid(), {})
+        assert.deepStrictEqual(server.dropped, [['oak_log', 1]])
+        assert.deepStrictEqual(held(), { diamond: 1, wooden_sword: 35 })
+        server.beforeCraft = null
+        server.bag[0] = { name: 'oak_log', count: 1, id: 8 }
+        server.sendBag()
+        await craft('oak_planks')
+        assert.deepStrictEqual(held(), { oak_planks: 4, wooden_sword: 35 }, 'and the next one goes through')
+      })
+
+      for (const [product, needs] of [['crafting_table', 4], ['chest', 8]]) {
+        it(`a ${product} whose screen is closed partway gives its ingredients back`, async function () {
+          for (const during of ['between two places', 'while a place is on its way']) {
+            const { bot, server, craft, held, inGrid } = craftingBot(version, [[0, 'oak_planks', needs]])
+            server.onPlaced = (n) => {
+              if (n !== 3) return
+              if (during === 'between two places') return bot.closeWindow(bot.currentWindow)
+              const queue = bot._client.queue
+              bot._client.queue = (...args) => { bot._client.queue = queue; queue(...args); Promise.resolve().then(() => bot.closeWindow(bot.currentWindow)) }
+            }
+            await assert.rejects(() => craft(product), /the crafting screen was closed/, during)
+            await new Promise(resolve => setTimeout(resolve, 20))
+            assert.deepStrictEqual(inGrid(), {}, during)
+            assert.deepStrictEqual(held(), { oak_planks: needs }, during)
+            server.onPlaced = () => {}
+            await craft(product)
+            assert.deepStrictEqual(held(), { [product]: 1 }, 'and the next one goes through')
+          }
+        })
+      }
+
+      it('what a death leaves in the grid is taken back by the next craft', async function () {
+        const { bot, server, craft, held, inGrid } = craftingBot(version, [[0, 'oak_planks', 9]])
+        server.onPlaced = (n) => { if (n === 2) { bot.isAlive = false; server.bag.fill(null); server.sendBag(); bot.emit('death') } }
+        await assert.rejects(() => craft('crafting_table'), /the bot died/)
+        assert.deepStrictEqual(inGrid(), { oak_planks: 2 }, 'a dead player takes nothing back')
+        bot.isAlive = true
+        server.bag[4] = { name: 'oak_planks', count: 4, id: 9 }
+        server.sendBag()
+        await craft('crafting_table')
+        assert.deepStrictEqual(inGrid(), {})
+        assert.deepStrictEqual(held(), { crafting_table: 1, oak_planks: 2 })
+      })
+
+      it('what the server says is in the grid is taken back before a craft', async function () {
+        const { server, craft, held, inGrid } = craftingBot(version, [[0, 'oak_log', 1], [1, 'stick', 64]])
+        server.grid[28] = { name: 'stick', count: 3, id: 50 }
+        server.grid[33] = { name: 'diamond', count: 1, id: 51 }
+        server.sendBag()
+        await craft('oak_planks')
+        assert.deepStrictEqual(held(), { oak_planks: 4, stick: 67 })
+        assert.deepStrictEqual(inGrid(), { diamond: 1 }, 'the grid of a table opens with a table only')
+      })
+
+      it('a craft the server never answers fails', async function () {
+        const { server, craft } = craftingBot(version, [[0, 'oak_log', 1]])
+        server.silent = true
+        await assert.rejects(() => craft('oak_planks'), /no answer from the server/)
+      })
     })
   })
 }
