@@ -73,5 +73,19 @@ for (const version of bedrockTestedVersions) {
       assert.strictEqual(bot.isDigging(), false)
       assert.ok(queued.some(q => q.action === 'abort_break'), 'should abort')
     })
+
+    it('water slows a dig only with the eyes under it, as on Java', function () {
+      const bot = new EventEmitter()
+      bot.registry = registryLoader('bedrock_' + version)
+      bot.game = { gameMode: 'survival' }
+      bot.entity = { position: new Vec3(0, 0, 0), pitch: 0, yaw: 0, eyeHeight: 1.62, isInWater: true }
+      injectDigging(bot)
+      const ice = { name: 'ice', position: new Vec3(0, 2, 0), digTime: (held, creative, inWater) => inWater ? 1000 : 200 }
+      const waterUpTo = top => { bot.blockAt = ({ y }) => ({ name: y < top ? 'water' : 'air' }) }
+      waterUpTo(1)
+      assert.strictEqual(bot.digTime(ice), 200, 'afloat, with its head out')
+      waterUpTo(2)
+      assert.strictEqual(bot.digTime(ice), 1000, 'under water')
+    })
   })
 }
